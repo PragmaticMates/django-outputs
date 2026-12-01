@@ -373,7 +373,7 @@ class ExporterMixin(object):
 
     def save_export(self):
         items = self.get_queryset()
-        model = self.queryset.model if self.queryset else self.model
+        model = self.queryset.model if self.queryset is not None else self.model
         params = getattr(self, 'params', {})
 
         fields = getattr(self, 'selected_fields', None)

@@ -487,6 +487,40 @@ class TestExporterMixin:
         assert list(export.recipients.all()) == [user]
         assert export.recipients_emails == [user.email, 'external@example.com']
 
+    def test_exporter_mixin_save_export_does_not_evaluate_queryset(self, user):
+        """The model comes from queryset.model: testing the queryset for truth would fetch every row of it."""
+        from django.contrib.contenttypes.models import ContentType
+        SampleModel.objects.create(name='Test', email='test@example.com')
+        exporter = ExporterMixin(user=user, recipients=[user])
+        exporter.queryset = SampleModel.objects.all()
+        exporter.export_format = Export.FORMAT_XLSX
+        exporter.export_context = Export.CONTEXT_LIST
+        content_type, _ = ContentType.objects.get_or_create(app_label='outputs', model='samplemodel')
+
+        with patch.object(exporter, 'get_queryset', return_value=SampleModel.objects.filter(name='Test'), create=True), \
+             patch('outputs.mixins.ContentType.objects.get_for_model', return_value=content_type) as get_for_model:
+            export = exporter.save_export()
+
+        assert exporter.queryset._result_cache is None
+        get_for_model.assert_called_once_with(SampleModel, for_concrete_model=False)
+        assert export.total == 1
+
+    def test_exporter_mixin_save_export_with_empty_queryset(self, user):
+        """An empty queryset still gives the model, also when the exporter sets no model."""
+        from django.contrib.contenttypes.models import ContentType
+        exporter = ExporterMixin(user=user, recipients=[user])
+        exporter.queryset = SampleModel.objects.none()
+        exporter.export_format = Export.FORMAT_XLSX
+        exporter.export_context = Export.CONTEXT_LIST
+        content_type, _ = ContentType.objects.get_or_create(app_label='outputs', model='samplemodel')
+
+        with patch.object(exporter, 'get_queryset', return_value=exporter.queryset, create=True), \
+             patch('outputs.mixins.ContentType.objects.get_for_model', return_value=content_type) as get_for_model:
+            export = exporter.save_export()
+
+        get_for_model.assert_called_once_with(SampleModel, for_concrete_model=False)
+        assert export.total == 0
+
     def test_exporter_mixin_save_export_with_items(self, user):
         """Test saving export with items."""
         from django.http import QueryDict
