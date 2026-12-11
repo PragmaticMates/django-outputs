@@ -10,9 +10,9 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RemoveField(
-            model_name='export',
-            name='items',
+        # was RemoveField('export', 'items') of the GM2MField: drops its through table (see 0001)
+        migrations.DeleteModel(
+            name='LegacyExportItems',
         ),
     ]
 

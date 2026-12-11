@@ -4,7 +4,6 @@
 from django.conf import settings
 import django.contrib.postgres.fields
 from django.db import migrations, models
-import gm2m.fields
 
 
 class Migration(migrations.Migration):
