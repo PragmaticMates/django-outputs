@@ -4,7 +4,6 @@ from django.conf import settings
 import django.contrib.postgres.fields
 from django.db import migrations, models
 import django.db.models.deletion
-import gm2m.fields
 from outputs import settings as outputs_settings
 
 
@@ -61,7 +60,6 @@ class Migration(migrations.Migration):
                 ('total', models.PositiveIntegerField(default=0)),
                 ('content_type', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='contenttypes.ContentType')),
                 ('creator', models.ForeignKey(blank=True, default=None, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='export_where_creator', to=settings.AUTH_USER_MODEL)),
-                ('items', gm2m.fields.GM2MField(*outputs_settings.RELATED_MODELS, related_name='exports_where_item', through_fields=('gm2m_src', 'gm2m_tgt', 'gm2m_ct', 'gm2m_pk'))),
                 ('recipients', models.ManyToManyField(related_name='export_where_recipient', to=settings.AUTH_USER_MODEL)),
             ],
             options={
@@ -69,6 +67,23 @@ class Migration(migrations.Migration):
                 'verbose_name_plural': 'exports',
                 'ordering': ('created',),
                 'default_permissions': ('list', 'view', 'add', 'change', 'delete'),
+            },
+        ),
+        # Export.items was a django-gm2m GM2MField until 0022 (replaced by ExportItem). Its through table
+        # is created as a plain model, with the same columns and constraints, so that migrating needs
+        # no django-gm2m: 0005/0019 change its gm2m_pk column, 0021 copies it to ExportItem and 0022
+        # drops it.
+        migrations.CreateModel(
+            name='LegacyExportItems',
+            fields=[
+                ('gm2m_src', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='outputs.export')),
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False)),
+                ('gm2m_ct', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='contenttypes.contenttype')),
+                ('gm2m_pk', models.CharField(max_length=16)),
+            ],
+            options={
+                'db_table': 'outputs_export_items',
+                'unique_together': {('gm2m_src', 'gm2m_ct', 'gm2m_pk')},
             },
         ),
     ]

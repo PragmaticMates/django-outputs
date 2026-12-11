@@ -3,8 +3,6 @@
 from django.conf import settings
 from django.db import migrations, models
 import django.db.models.deletion
-import gm2m.fields
-from outputs import settings as outputs_settings
 
 
 class Migration(migrations.Migration):
@@ -20,11 +18,6 @@ class Migration(migrations.Migration):
             model_name='export',
             name='creator',
             field=models.ForeignKey(blank=True, default=None, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='%(class)s_where_creator', to=settings.AUTH_USER_MODEL),
-        ),
-        migrations.AlterField(
-            model_name='export',
-            name='items',
-            field=gm2m.fields.GM2MField(*outputs_settings.RELATED_MODELS, related_name='exports_where_item', through_fields=['gm2m_src', 'gm2m_tgt', 'gm2m_ct', 'gm2m_pk']),
         ),
         migrations.AlterField(
             model_name='export',
