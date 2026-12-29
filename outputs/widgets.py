@@ -348,11 +348,18 @@ class ExportFieldsPermissionsCrispyField(Field):
         return super().render(form, form_style, context, template_pack, extra_context, **kwargs)
 
 
+class DisabledLabel(str):
+    """
+    Label of an option that CheckboxSelectMultipleWithDisabled renders as disabled. It is a string, because Django 5.0
+    normalizes choices and turns a dict used as a label into a group of options.
+    """
+
+
 class CheckboxSelectMultipleWithDisabled(ChoiceWidget):
     """
     Subclass of Django's ChoiceWidget and based on ChcekboxSelectMultiple widget that allows disabling options according to https://djangosnippets.org/snippets/2453/.
-    To disable an option, pass a dict instead of a string for its label,
-    of the form: {'label': 'option label', 'disabled': True}
+    To disable an option, use DisabledLabel('option label') for its label. The former dict of the form
+    {'label': 'option label', 'disabled': True} works only before Django 5.0.
     """
     allow_multiple_selected = True
     input_type = 'checkbox'
@@ -379,7 +386,7 @@ class CheckboxSelectMultipleWithDisabled(ChoiceWidget):
         return super().id_for_label(id_, index)
 
     def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
-        disabled = False
+        disabled = isinstance(label, DisabledLabel)
 
         # call parent method with label and supply with disabled attribute afterwatds
         if isinstance(label, dict):
