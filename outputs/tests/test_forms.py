@@ -92,9 +92,13 @@ class TestChooseExportFieldsForm:
             selectable_fields=selectable_fields,
             permitted_fields=['field1']  # Only field1 is permitted
         )
-        # Field2 should be disabled
-        field = form.fields.get('field_group_0')
-        assert field is not None
+        field = form['field_group_0']
+        allowed, forbidden = field.subwidgets
+
+        assert [allowed.choice_label, forbidden.choice_label] == ['Field 1', 'Field 2']
+        assert 'disabled' not in allowed.data['attrs']
+        assert forbidden.data['attrs']['disabled'] == 'disabled'
+        assert field.initial == ('field1',)
 
 
 class TestSchedulerForm:

@@ -5,9 +5,8 @@ from django.db import migrations, models
 
 
 def get_check_constraint_kwargs(condition):
-    """Return kwargs for CheckConstraint compatible with Django 4.2 and 5.0+"""
-    # Django 4.2 and earlier use 'condition', Django 5.0+ use 'check'
-    if django.VERSION > (5, 0):
+    """Return kwargs for CheckConstraint, whose argument "check" was renamed to "condition" in Django 5.1"""
+    if django.VERSION >= (5, 1):
         return {'condition': condition}
     return {'check': condition}
 

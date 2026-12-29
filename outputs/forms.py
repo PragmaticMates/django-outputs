@@ -12,7 +12,7 @@ from pragmatic.forms import SingleSubmitFormHelper
 
 from outputs.admin import get_exporter_path_choices
 from outputs.models import Scheduler
-from outputs.widgets import CheckboxSelectMultipleWithDisabled, Legend
+from outputs.widgets import CheckboxSelectMultipleWithDisabled, DisabledLabel, Legend
 
 
 class ConfirmExportForm(forms.Form):
@@ -63,7 +63,7 @@ class ChooseExportFieldsForm(ConfirmExportForm):
                     if self.permitted_fields == True or field[0] in self.permitted_fields:
                         choices.append(field[:2])
                     else:
-                        choices.append((field[0], {'label': field[1], 'disabled': True}))
+                        choices.append((field[0], DisabledLabel(field[1])))
 
                 choices = tuple(choices)
                 initial = tuple([field[0] for field in field_group if self.permitted_fields == True or field[0] in self.permitted_fields ])
