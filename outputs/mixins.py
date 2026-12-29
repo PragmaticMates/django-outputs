@@ -266,9 +266,20 @@ class ExporterMixin(object):
         self.external_emails = kwargs.pop('external_emails', self.external_emails)
         self.user = user
         self.recipients = recipients
+        self.pinned_export = None
 
         # initialize stream
         self.output = io.BytesIO()
+
+    def pin_to_export(self, export):
+        """
+        Export the objects of a saved export, its items, and not those its stored params select now.
+
+        The export job runs after ``save_export()`` created the items, so params depending on the export state of the
+        objects (e.g. "not exported yet") no longer select them: the file came out empty while every item was marked
+        successful. ``Export.exporter`` pins the exporter it builds; ``queryset`` is already the export's objects.
+        """
+        self.pinned_export = export
 
     @classmethod
     def get_model(cls):
@@ -450,7 +461,11 @@ class FilterExporterMixin(ExporterMixin):
         return self.queryset
 
     def get_queryset(self):
-        return self.filter.qs
+        """The filtered objects; of a pinned export, the filter's base queryset (its objects), not filtered again."""
+        if self.pinned_export is None:
+            return self.filter.qs
+
+        return self.filter.queryset
 
     def get_message_body(self, count, file_url=None):
         template = loader.get_template('outputs/export_message_body.html')

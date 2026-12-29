@@ -319,6 +319,16 @@ class Export(AbstractExport):
         return model_class.objects.filter(pk__in=object_ids)
 
     @property
+    def exporter(self):
+        """The exporter of this export, pinned to its items: see ``ExporterMixin.pin_to_export()``."""
+        exporter = super().exporter
+
+        if hasattr(exporter, 'pin_to_export'):
+            exporter.pin_to_export(self)
+
+        return exporter
+
+    @property
     def exporter_params(self):
         return {
             'params': self.params,
