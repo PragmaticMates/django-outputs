@@ -107,7 +107,8 @@ Plain functions containing the core business logic, called by the jobs; nothing 
 
 Core processing function called inside the RQ worker.
 
-1. Sets `export.status = PROCESSING`.
+1. Sets `export.status = PROCESSING`, saving `modified` with it: it tells since when the export processes, for
+   `fail_stale_exports()`.
 2. Activates `language` for i18n.
 3. Instantiates the exporter from `export.exporter` and sets `exporter.items = export.object_list` so the exporter operates on the exact same rows that were snapshotted at export creation time.
 4. Runs `exporter.export()` and `mail_successful_export()` inside a `transaction.atomic()` block:
@@ -164,6 +165,24 @@ Steps:
 1. Resolves `scheduler_class_name` via `import_string` and fetches the `Scheduler` by `scheduler_id`. Passing the class name (rather than a hard-coded import path) allows the `Scheduler` model to be subclassed in the host application.
 2. Dispatches `execute_export` with the scheduler's exporter path, its serialized `exporter_params` and `scheduler.language`; the job saves a new `Export` record and queues the mail job.
 3. Appends the current UTC datetime to `scheduler.executions` and saves only that field.
+
+### `fail_stale_exports()`
+
+Fails (with `fail_export()`) every export processing longer than `OUTPUTS_STALE_EXPORT_TIMEOUT`. Their job died without
+failing them, killed by its timeout, a deploy or lack of memory, so they would stay `PROCESSING` for ever and their
+people would wait for an email that never comes. Pending exports are left alone: an export exported right away (e.g.
+a download) is saved pending and no job ever processes it.
+
+The host application schedules it, e.g. every 15 minutes with `rq-scheduler`:
+
+```python
+import django_rq
+
+django_rq.get_scheduler('cron').cron('*/15 * * * *', func='outputs.cron.fail_stale_exports', queue_name='cron')
+```
+
+Keep `OUTPUTS_STALE_EXPORT_TIMEOUT` above the job timeout of the `exports` queue, so that only dead jobs count as
+stale. On the first run it fails, and notifies about, every export left processing so far.
 
 ---
 

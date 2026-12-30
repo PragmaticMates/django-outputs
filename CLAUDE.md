@@ -65,6 +65,7 @@ All settings are optional Django project settings prefixed `OUTPUTS_`:
 | `OUTPUTS_RELATED_MODELS` | `[]` | Related models for migrations |
 | `OUTPUTS_NUMBER_OF_THREADS` | `4` | Threads for parallel XLSX writing |
 | `OUTPUTS_SAVE_AS_FILE` | `False` | Save export file to storage instead of attaching to email |
+| `OUTPUTS_STALE_EXPORT_TIMEOUT` | `timedelta(hours=2)` | Processing time after which `fail_stale_exports()` fails an export |
 
 ### RQ Queues
 

@@ -1,7 +1,10 @@
 """
 Tests for usecases module.
 """
+import datetime
+
 import pytest
+from django.utils import timezone
 from django.contrib.contenttypes.models import ContentType
 from django.core import mail
 from django.db.models.signals import post_save
@@ -183,10 +186,15 @@ class TestExportItems:
                                                                      mock_storage, mock_email_backend):
         from outputs.models import ExportItem
         exporter, item = self._export_with_item(export, test_model, exporter_class)
+        long_ago = timezone.now() - datetime.timedelta(days=1)
+        Export.objects.filter(pk=export.pk).update(modified=long_ago)
         statuses_when_mailing = []
 
         def mail(export, *args, **kwargs):
-            statuses_when_mailing.append(Export.objects.get(pk=export.pk).status)
+            processing = Export.objects.get(pk=export.pk)
+            statuses_when_mailing.append(processing.status)
+            # modified tells since when the export processes, for fail_stale_exports()
+            assert processing.modified > long_ago
 
         with patch.object(type(export), 'exporter', new_callable=lambda: property(lambda self: exporter)), \
                 patch('outputs.usecases.mail_successful_export', side_effect=mail):

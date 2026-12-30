@@ -57,7 +57,8 @@ def export_items(export, language, filename=None):
     )
 
     export.status = Export.STATUS_PROCESSING
-    export.save(update_fields=['status'])
+    # modified tells since when the export processes, for fail_stale_exports()
+    export.save(update_fields=['status', 'modified'])
 
     # set language
     translation.activate(language)
