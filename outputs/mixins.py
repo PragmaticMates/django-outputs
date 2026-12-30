@@ -9,6 +9,7 @@ from django.conf import settings as django_settings
 from django.contrib import messages
 from django.contrib.contenttypes.models import ContentType
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Count, QuerySet
 from django.http import HttpResponse
 from django.template import loader
@@ -16,6 +17,7 @@ from django.utils import translation
 from django.utils.timezone import localtime
 
 from outputs.jobs import execute_export
+from outputs.usecases import export_emails
 from outputs.utils import serialize_exporter_params
 
 try:
@@ -400,37 +402,38 @@ class ExporterMixin(object):
                 # save None instead of empty list
                 pass
 
-        # track export
+        # track export, all of it or nothing: a half saved export would stay pending without its items
         content_type = ContentType.objects.get_for_model(model, for_concrete_model=False)
-        export = Export.objects.create(
-            content_type=content_type,
-            format=self.export_format,
-            context=self.export_context,
-            output_type=self.output_type,
-            exporter_path=".".join([self.__class__.__module__, self.__class__.__name__]),
-            fields=fields,
-            creator=self.user,
-            query_string=params.urlencode() if params else "",
-            total=items.count(),
-            url=self.url,
-            emails=list(dict.fromkeys([*[recipient.email for recipient in self.recipients], *self.external_emails])),
-            external_emails=list(self.external_emails)
-        )
-        export.recipients.add(*list(self.recipients))
-
-        # Create ExportItem entries for each item
-        from outputs.models import ExportItem
-        export_items = [
-            ExportItem(
-                export=export,
+        with transaction.atomic():
+            export = Export.objects.create(
                 content_type=content_type,
-                object_id=item.pk,
-                detail=str(item),
-                result='',
+                format=self.export_format,
+                context=self.export_context,
+                output_type=self.output_type,
+                exporter_path=".".join([self.__class__.__module__, self.__class__.__name__]),
+                fields=fields,
+                creator=self.user,
+                query_string=params.urlencode() if params else "",
+                total=items.count(),
+                url=self.url,
+                emails=export_emails(self.recipients, self.external_emails),
+                external_emails=list(self.external_emails)
             )
-            for item in items
-        ]
-        ExportItem.objects.bulk_create(export_items, batch_size=1000)
+            export.recipients.add(*list(self.recipients))
+
+            # Create ExportItem entries for each item
+            from outputs.models import ExportItem
+            export_items = [
+                ExportItem(
+                    export=export,
+                    content_type=content_type,
+                    object_id=item.pk,
+                    detail=str(item),
+                    result='',
+                )
+                for item in items
+            ]
+            ExportItem.objects.bulk_create(export_items, batch_size=1000)
 
         if 'whistle' in django_settings.INSTALLED_APPS:
             self._notify_executed_export_superusers(export)

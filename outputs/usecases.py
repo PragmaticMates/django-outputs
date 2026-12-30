@@ -2,6 +2,7 @@ import logging
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.core.mail import EmailMultiAlternatives
@@ -80,15 +81,57 @@ def export_items(export, language, filename=None):
                 f"Updated {updated_count} ExportItem records to SUCCESS for export_id={export.id}"
             )
     except Exception as e:
-        with transaction.atomic():
-            export.status = Export.STATUS_FAILED
-            export.save(update_fields=['status'])
-            updated_count = export.update_export_items_result(ExportItem.RESULT_FAILURE, detail=str(e))
-            logger.info(
-                f"Updated {updated_count} ExportItem records to FAILURE for export_id={export.id}"
-            )
-        notify_about_failed_export(export, str(e))
+        fail_export(export, str(e))
         raise
+
+
+def fail_export(export, error_detail):
+    """Mark the export and its items failed and notify the people of the export."""
+    from django.db import transaction
+    from outputs.models import Export, ExportItem
+
+    with transaction.atomic():
+        export.status = Export.STATUS_FAILED
+        export.save(update_fields=['status'])
+        updated_count = export.update_export_items_result(ExportItem.RESULT_FAILURE, detail=error_detail)
+        logger.info(
+            f"Updated {updated_count} ExportItem records to FAILURE for export_id={export.id}"
+        )
+    notify_about_failed_export(export, error_detail)
+
+
+def record_failed_export(exporter_class, exporter_params, error_detail):
+    """
+    Save a failed export of an exporter that failed before its export was saved.
+
+    The export shows as failed in the exports list, and its creator, recipients and superusers are
+    notified, as about any other failed export, instead of waiting for a mail that never comes.
+    It is built from the class attributes of the exporter, as its instance may be the one that failed.
+    """
+    from outputs.models import Export
+
+    recipients = list(exporter_params.get('recipients', []))
+    external_emails = list(exporter_params.get('external_emails', exporter_class.external_emails))
+    export = Export.objects.create(
+        status=Export.STATUS_FAILED,
+        content_type=ContentType.objects.get_for_model(exporter_class.get_model(), for_concrete_model=False),
+        format=exporter_class.export_format,
+        context=exporter_class.export_context,
+        output_type=exporter_params.get('output_type', exporter_class.output_type),
+        exporter_path=exporter_class.get_path(),
+        creator=exporter_params.get('user'),
+        url=exporter_params.get('url', exporter_class.url),
+        emails=export_emails(recipients, external_emails),
+        external_emails=external_emails,
+    )
+    export.recipients.add(*recipients)
+    notify_about_failed_export(export, error_detail)
+    return export
+
+
+def export_emails(recipients, external_emails):
+    """The emails an export goes to: those of its recipients, then its external ones, without duplicates."""
+    return list(dict.fromkeys([*[recipient.email for recipient in recipients], *external_emails]))
 
 
 def notify_about_failed_export(export, error_detail):
@@ -106,13 +149,12 @@ def notify_about_failed_export(export, error_detail):
     if 'whistle' in settings.INSTALLED_APPS:
         from whistle.helpers import notify
 
-        notify_users = get_user_model().objects \
-            .active() \
-            .filter(
-            Q(is_superuser=True) |
-            Q(pk=export.creator.pk) |
-            Q(pk__in=export.recipients.all())
-        ).distinct()
+        people = Q(is_superuser=True) | Q(pk__in=export.recipients.all())
+
+        if export.creator is not None:
+            people |= Q(pk=export.creator.pk)
+
+        notify_users = get_user_model().objects.active().filter(people).distinct()
 
         # notify creator, recipients and superusers about failed export
         for user in notify_users:

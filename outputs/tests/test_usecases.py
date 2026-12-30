@@ -226,6 +226,23 @@ class TestExportItems:
         notify_failed.assert_called_once_with(export, 'SMTP down')
 
 
+class TestNotifyAboutFailedExport:
+
+    def test_notify_about_failed_export_without_creator_notifies_the_others(self, export, superuser):
+        from outputs.usecases import notify_about_failed_export
+        export.creator = None
+        users = Mock()
+        users.objects.active.return_value.filter.return_value.distinct.return_value = [superuser]
+
+        with patch('outputs.usecases.settings', INSTALLED_APPS=['whistle']), \
+                patch('outputs.usecases.get_user_model', return_value=users), \
+                patch('whistle.helpers.notify', create=True) as notify:
+            notify_about_failed_export(export, 'boom')
+
+        notify.assert_called_once()
+        assert notify.call_args.kwargs['recipient'] == superuser
+
+
 class TestMailExport:
     """Tests for mail_export function."""
 

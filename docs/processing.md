@@ -50,10 +50,19 @@ Steps:
 
 1. `deserialize_exporter_params()` rebuilds the user, recipients and queryset;
    the exporter is instantiated with them.
-2. `exporter.save_export()` persists the `Export` and `ExportItem` records.
+2. `exporter.save_export()` persists the `Export` and `ExportItem` records,
+   in one transaction: an export is saved with all its items or not at all.
 3. `export.send_mail(language, filename)` queues `mail_export_by_id`.
 
-Errors are logged and re-raised, so RQ marks the job as failed.
+Errors are logged and re-raised, so RQ marks the job as failed. Before that the
+job makes sure the export shows as failed and its people learn about it,
+instead of waiting for an email that never comes:
+
+- when the exporter or `save_export()` failed, there is no export yet:
+  `record_failed_export()` saves a `FAILED` one from the exporter's class
+  attributes and params, and notifies about it;
+- when queueing `mail_export_by_id` failed, `fail_export()` fails the saved
+  export (unless it already failed, as when the task ran inline).
 
 ```python
 from django.utils import translation
@@ -82,7 +91,9 @@ Steps:
 1. Resolves the export class from `export_class_name` using `import_string`, then fetches the `Export` by `export_id`.
 2. Delegates to `export_items()` in `usecases.py`, which marks the export `PROCESSING`, activates the requested `language`, generates the file and sends the email.
 
-Any exception is logged with full traceback and re-raised so RQ marks the job as failed.
+Any exception is logged with full traceback and re-raised so RQ marks the job as failed. When the export class
+can no longer be imported (e.g. a deploy renamed it while the job waited in the queue), the export is loaded as the
+base `Export` and failed with `fail_export()`.
 
 The task decorator is obtained via `pragmatic.utils.get_task_decorator("exports")`, which wraps the function as an RQ job bound to the `exports` queue.
 
@@ -101,16 +112,27 @@ Core processing function called inside the RQ worker.
 3. Instantiates the exporter from `export.exporter` and sets `exporter.items = export.object_list` so the exporter operates on the exact same rows that were snapshotted at export creation time.
 4. Runs `exporter.export()` and `mail_successful_export()` inside a `transaction.atomic()` block:
     - **On success**: after the email is sent, sets `export.status = FINISHED` and bulk-updates all `ExportItem` rows to `RESULT_SUCCESS`.
-    - **On failure** (of the export or of the email): sets `export.status = FAILED`, bulk-updates all `ExportItem` rows to `RESULT_FAILURE` (storing the exception message as `detail`), then calls `notify_about_failed_export()` and re-raises.
+    - **On failure** (of the export or of the email): calls `fail_export()` and re-raises.
 
 `FINISHED` therefore means the recipients got the export: the export stays `PROCESSING` while the email is sent, and a failed email never saves `FINISHED`. Handlers of the status change (e.g. a `post_save` signal on `Export`) can rely on that. The status update and `ExportItem` bulk-update share the same `transaction.atomic()` block, so a crash before the DB commit leaves the export in a consistent `FAILED` state.
 
+### `fail_export(export, error_detail)`
+
+Sets `export.status = FAILED` and bulk-updates all `ExportItem` rows to `RESULT_FAILURE` (storing `error_detail`), in
+one transaction, then calls `notify_about_failed_export()`.
+
+### `record_failed_export(exporter_class, exporter_params, error_detail)`
+
+Saves a `FAILED` export for an exporter that failed before its export was saved, built from the class attributes of
+the exporter (its instance may be what failed) and the `user`, `recipients`, `external_emails`, `url` and
+`output_type` of its params, and calls `notify_about_failed_export()`.
+
 ### `notify_about_failed_export(export, error_detail)`
 
-Called when `export_items()` catches an exception.
+Called by `fail_export()` and `record_failed_export()`.
 
 - Logs the failure at `ERROR` level with full traceback.
-- If `django-whistle` is installed, sends an `EXPORT_FAILED` in-app notification to the creator, all recipients, and all active superusers.
+- If `django-whistle` is installed, sends an `EXPORT_FAILED` in-app notification to the creator (when the export has one), all recipients, and all active superusers.
 
 ### `mail_successful_export(export, filename=None, output_file=None)`
 

@@ -5,7 +5,9 @@ import pytest
 from unittest.mock import MagicMock, patch
 from django.http import QueryDict
 
-from outputs.models import Export
+from outputs.mixins import ExporterMixin
+from outputs.models import Export, ExportItem
+from outputs.usecases import fail_export
 from outputs.jobs import (
     mail_export_by_id,
     execute_export,
@@ -215,3 +217,82 @@ class TestMailExportById:
             mail_export_by_id(export.pk, 'outputs.models.Export', 'sk', 'test.xlsx')
 
         mock_export_items.assert_called_once_with(export, 'sk', 'test.xlsx')
+
+
+class SampleExporter(ExporterMixin):
+    model = SampleModel
+    export_format = Export.FORMAT_XLSX
+    export_context = Export.CONTEXT_LIST
+
+    def get_queryset(self):
+        return SampleModel.objects.all()
+
+
+class BrokenSampleExporter(SampleExporter):
+    def __init__(self, **kwargs):
+        raise ValueError('bad params')
+
+
+class TestExecuteExportFailure:
+    """A failed export job leaves a failed export and tells its people, instead of a mail that never comes."""
+
+    @pytest.fixture(autouse=True)
+    def notify_failed(self, content_type):
+        # content_type resets the content types cache, whose ids other tests rolled back
+        with patch('outputs.usecases.notify_about_failed_export') as notify_failed:
+            yield notify_failed
+
+    def _params(self, user, other_user):
+        return serialize_exporter_params({'user': user, 'recipients': [other_user], 'external_emails': ['ext@example.com']})
+
+    def test_execute_export_when_exporter_init_fails_records_failed_export(self, user, other_user, notify_failed):
+        with pytest.raises(ValueError):
+            execute_export(BrokenSampleExporter, self._params(user, other_user), 'en')
+
+        export = Export.objects.get()
+        assert export.status == Export.STATUS_FAILED
+        assert export.creator == user
+        assert list(export.recipients.all()) == [other_user]
+        assert export.emails == ['other@example.com', 'ext@example.com']
+        assert export.exporter_path == BrokenSampleExporter.get_path()
+        notify_failed.assert_called_once_with(export, 'bad params')
+
+    def test_execute_export_when_saving_items_fails_leaves_no_pending_export(self, user, other_user, test_model,
+                                                                            notify_failed):
+        with patch.object(ExportItem.objects, 'bulk_create', side_effect=RuntimeError('items failed')):
+            with pytest.raises(RuntimeError):
+                execute_export(SampleExporter, self._params(user, other_user), 'en')
+
+        export = Export.objects.get()
+        assert export.status == Export.STATUS_FAILED
+        notify_failed.assert_called_once_with(export, 'items failed')
+
+    def test_execute_export_when_dispatch_fails_fails_saved_export(self, user, other_user, test_model, notify_failed):
+        with patch.object(Export, 'send_mail', side_effect=ConnectionError('queue down')):
+            with pytest.raises(ConnectionError):
+                execute_export(SampleExporter, self._params(user, other_user), 'en')
+
+        export = Export.objects.get()
+        assert export.status == Export.STATUS_FAILED
+        assert export.items.get().result == ExportItem.RESULT_FAILURE
+        notify_failed.assert_called_once_with(export, 'queue down')
+
+    def test_execute_export_when_export_failed_itself_notifies_once(self, user, other_user, test_model, notify_failed):
+        def run_and_fail(export, *args):
+            # send_mail() without a task queue runs export_items(), which fails the export itself
+            fail_export(export, 'export failed')
+            raise RuntimeError('export failed')
+
+        with patch.object(Export, 'send_mail', autospec=True, side_effect=run_and_fail):
+            with pytest.raises(RuntimeError):
+                execute_export(SampleExporter, self._params(user, other_user), 'en')
+
+        assert notify_failed.call_count == 1
+
+    def test_mail_export_by_id_when_export_class_is_gone_fails_export(self, export, notify_failed):
+        with pytest.raises(ImportError):
+            mail_export_by_id(export.pk, 'outputs.removed.RemovedExport', 'en')
+
+        export.refresh_from_db()
+        assert export.status == Export.STATUS_FAILED
+        notify_failed.assert_called_once()
