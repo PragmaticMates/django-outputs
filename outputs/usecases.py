@@ -66,17 +66,19 @@ def export_items(export, language, filename=None):
     try:
         with transaction.atomic():
             exporter.export()
+            # exporter.export() may override the filename at runtime (e.g. a single
+            # PDF instead of a zip archive), so resolve it here where the live
+            # exporter instance is still available, then thread it downstream.
+            filename = resolve_export_filename(exporter, filename)
+            # FINISHED means the recipients got the export: a mail that fails
+            # leaves the export FAILED instead
+            mail_successful_export(export, filename, exporter.get_output())
             export.status = Export.STATUS_FINISHED
             export.save(update_fields=['status'])
             updated_count = export.update_export_items_result(ExportItem.RESULT_SUCCESS)
             logger.info(
                 f"Updated {updated_count} ExportItem records to SUCCESS for export_id={export.id}"
             )
-        # exporter.export() may override the filename at runtime (e.g. a single
-        # PDF instead of a zip archive), so resolve it here where the live
-        # exporter instance is still available, then thread it downstream.
-        filename = resolve_export_filename(exporter, filename)
-        mail_successful_export(export, filename, exporter.get_output())
     except Exception as e:
         with transaction.atomic():
             export.status = Export.STATUS_FAILED

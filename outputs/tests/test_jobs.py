@@ -209,32 +209,9 @@ class TestMailExportById:
                         'en'
                     )
 
-    def test_mail_export_by_id_status_update(self, export):
-        """Test status update."""
-        with patch('outputs.jobs.import_string') as mock_import:
-            mock_import.return_value = Export
-            
-            with patch('outputs.jobs.export_items') as mock_export_items:
-                mail_export_by_id(
-                    export.pk,
-                    'outputs.models.Export',
-                    'en'
-                )
-                
-                export.refresh_from_db()
-                # Status should be updated to PROCESSING
-                assert export.status == Export.STATUS_PROCESSING
+    def test_mail_export_by_id_passes_language_to_export_items(self, export):
+        with patch('outputs.jobs.import_string', return_value=Export), \
+                patch('outputs.jobs.export_items') as mock_export_items:
+            mail_export_by_id(export.pk, 'outputs.models.Export', 'sk', 'test.xlsx')
 
-    def test_mail_export_by_id_language(self, export):
-        """Test language activation."""
-        with patch('outputs.jobs.import_string') as mock_import:
-            mock_import.return_value = Export
-            
-            with patch('outputs.jobs.export_items') as mock_export_items:
-                with patch('outputs.jobs.translation.activate') as mock_activate:
-                    mail_export_by_id(
-                        export.pk,
-                        'outputs.models.Export',
-                        'sk'
-                    )
-                    mock_activate.assert_called_with('sk')
+        mock_export_items.assert_called_once_with(export, 'sk', 'test.xlsx')

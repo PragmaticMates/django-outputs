@@ -80,9 +80,7 @@ An RQ task enqueued on the **`exports`** queue. Called by `Export.send_mail()` a
 Steps:
 
 1. Resolves the export class from `export_class_name` using `import_string`, then fetches the `Export` by `export_id`.
-2. Sets `export.status = PROCESSING` and saves.
-3. Activates the requested `language` for i18n.
-4. Delegates to `export_items()` in `usecases.py` to generate the file and send email.
+2. Delegates to `export_items()` in `usecases.py`, which marks the export `PROCESSING`, activates the requested `language`, generates the file and sends the email.
 
 Any exception is logged with full traceback and re-raised so RQ marks the job as failed.
 
@@ -101,11 +99,11 @@ Core processing function called inside the RQ worker.
 1. Sets `export.status = PROCESSING`.
 2. Activates `language` for i18n.
 3. Instantiates the exporter from `export.exporter` and sets `exporter.items = export.object_list` so the exporter operates on the exact same rows that were snapshotted at export creation time.
-4. Runs `exporter.export()` inside a `transaction.atomic()` block:
-    - **On success**: sets `export.status = FINISHED`, bulk-updates all `ExportItem` rows to `RESULT_SUCCESS`, then calls `mail_successful_export()`.
-    - **On failure**: sets `export.status = FAILED`, bulk-updates all `ExportItem` rows to `RESULT_FAILURE` (storing the exception message as `detail`), then calls `notify_about_failed_export()` and re-raises.
+4. Runs `exporter.export()` and `mail_successful_export()` inside a `transaction.atomic()` block:
+    - **On success**: after the email is sent, sets `export.status = FINISHED` and bulk-updates all `ExportItem` rows to `RESULT_SUCCESS`.
+    - **On failure** (of the export or of the email): sets `export.status = FAILED`, bulk-updates all `ExportItem` rows to `RESULT_FAILURE` (storing the exception message as `detail`), then calls `notify_about_failed_export()` and re-raises.
 
-The status update and `ExportItem` bulk-update share the same `transaction.atomic()` block, so a crash after the file is generated but before the DB commit leaves the export in a consistent `FAILED` state.
+`FINISHED` therefore means the recipients got the export: the export stays `PROCESSING` while the email is sent, and a failed email never saves `FINISHED`. Handlers of the status change (e.g. a `post_save` signal on `Export`) can rely on that. The status update and `ExportItem` bulk-update share the same `transaction.atomic()` block, so a crash before the DB commit leaves the export in a consistent `FAILED` state.
 
 ### `notify_about_failed_export(export, error_detail)`
 
