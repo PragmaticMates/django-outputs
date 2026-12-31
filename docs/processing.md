@@ -110,7 +110,7 @@ Core processing function called inside the RQ worker.
 1. Sets `export.status = PROCESSING`, saving `modified` with it: it tells since when the export processes, for
    `fail_stale_exports()`.
 2. Activates `language` for i18n.
-3. Instantiates the exporter from `export.exporter` and sets `exporter.items = export.object_list` so the exporter operates on the exact same rows that were snapshotted at export creation time.
+3. Instantiates the exporter from `export.exporter` (inside the guard of step 4, so an exporter that cannot be rebuilt fails the export too) and sets `exporter.items = export.object_list` so the exporter operates on the exact same rows that were snapshotted at export creation time.
 4. Runs `exporter.export()` and `mail_successful_export()`, outside a transaction, so that SMTP does not hold one open.
    If either fails, calls `fail_export()` and re-raises.
 5. Calls `finish_export()`, which sets `export.status = FINISHED` and bulk-updates all `ExportItem` rows to

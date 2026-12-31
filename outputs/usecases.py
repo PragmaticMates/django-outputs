@@ -63,9 +63,10 @@ def export_items(export, language, filename=None):
     # set language
     translation.activate(language)
 
-    exporter = export.exporter
-
     try:
+        # rebuilt inside the guard: an exporter that cannot be rebuilt (e.g. an object it looks up is gone since the
+        # export was saved) must fail the export, not leave it processing until fail_stale_exports() finds it
+        exporter = export.exporter
         exporter.export()
         # exporter.export() may override the filename at runtime (e.g. a single
         # PDF instead of a zip archive), so resolve it here where the live
