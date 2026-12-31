@@ -66,28 +66,51 @@ def export_items(export, language, filename=None):
     exporter = export.exporter
 
     try:
+        exporter.export()
+        # exporter.export() may override the filename at runtime (e.g. a single
+        # PDF instead of a zip archive), so resolve it here where the live
+        # exporter instance is still available, then thread it downstream.
+        filename = resolve_export_filename(exporter, filename)
+        # FINISHED means the recipients got the export: a mail that fails
+        # leaves the export FAILED instead. It is sent outside a transaction,
+        # so SMTP does not hold one open.
+        mail_successful_export(export, filename, exporter.get_output())
+    except Exception as e:
+        fail_export(export, str(e))
+        raise
+
+    # the recipients have the export now, so an error from here on must not announce it as failed
+    finish_export(export)
+
+
+def finish_export(export):
+    """Mark the mailed export and its items finished."""
+    from django.db import transaction
+    from outputs.models import Export, ExportItem
+
+    try:
         with transaction.atomic():
-            exporter.export()
-            # exporter.export() may override the filename at runtime (e.g. a single
-            # PDF instead of a zip archive), so resolve it here where the live
-            # exporter instance is still available, then thread it downstream.
-            filename = resolve_export_filename(exporter, filename)
-            # FINISHED means the recipients got the export: a mail that fails
-            # leaves the export FAILED instead
-            mail_successful_export(export, filename, exporter.get_output())
             export.status = Export.STATUS_FINISHED
             export.save(update_fields=['status'])
             updated_count = export.update_export_items_result(ExportItem.RESULT_SUCCESS)
             logger.info(
                 f"Updated {updated_count} ExportItem records to SUCCESS for export_id={export.id}"
             )
-    except Exception as e:
-        fail_export(export, str(e))
+    except Exception:
+        logger.exception(f"Failed to finish the mailed export: export_id={export.id}")
+        # saved without signals, so fail_stale_exports() does not announce the mailed export as failed later
+        Export.objects.filter(pk=export.pk).update(status=Export.STATUS_FINISHED)
         raise
 
 
 def fail_export(export, error_detail):
     """Mark the export and its items failed and notify the people of the export."""
+    mark_export_failed(export, error_detail)
+    notify_about_failed_export(export, error_detail)
+
+
+def mark_export_failed(export, error_detail):
+    """Mark the export and its items failed."""
     from django.db import transaction
     from outputs.models import Export, ExportItem
 
@@ -98,7 +121,6 @@ def fail_export(export, error_detail):
         logger.info(
             f"Updated {updated_count} ExportItem records to FAILURE for export_id={export.id}"
         )
-    notify_about_failed_export(export, error_detail)
 
 
 def record_failed_export(exporter_class, exporter_params, error_detail):

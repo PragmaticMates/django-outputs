@@ -111,16 +111,21 @@ Core processing function called inside the RQ worker.
    `fail_stale_exports()`.
 2. Activates `language` for i18n.
 3. Instantiates the exporter from `export.exporter` and sets `exporter.items = export.object_list` so the exporter operates on the exact same rows that were snapshotted at export creation time.
-4. Runs `exporter.export()` and `mail_successful_export()` inside a `transaction.atomic()` block:
-    - **On success**: after the email is sent, sets `export.status = FINISHED` and bulk-updates all `ExportItem` rows to `RESULT_SUCCESS`.
-    - **On failure** (of the export or of the email): calls `fail_export()` and re-raises.
+4. Runs `exporter.export()` and `mail_successful_export()`, outside a transaction, so that SMTP does not hold one open.
+   If either fails, calls `fail_export()` and re-raises.
+5. Calls `finish_export()`, which sets `export.status = FINISHED` and bulk-updates all `ExportItem` rows to
+   `RESULT_SUCCESS` in one transaction.
 
-`FINISHED` therefore means the recipients got the export: the export stays `PROCESSING` while the email is sent, and a failed email never saves `FINISHED`. Handlers of the status change (e.g. a `post_save` signal on `Export`) can rely on that. The status update and `ExportItem` bulk-update share the same `transaction.atomic()` block, so a crash before the DB commit leaves the export in a consistent `FAILED` state.
+`FINISHED` therefore means the recipients got the export: the export stays `PROCESSING` while the email is sent, and a failed email never saves `FINISHED`. Handlers of the status change (e.g. a `post_save` signal on `Export`) can rely on that.
+
+Once the email is sent, the export is never announced as failed. If `finish_export()` fails (e.g. a `post_save` handler
+raises), it logs the error, saves `FINISHED` without signals, so that `fail_stale_exports()` does not fail it later,
+and re-raises.
 
 ### `fail_export(export, error_detail)`
 
-Sets `export.status = FAILED` and bulk-updates all `ExportItem` rows to `RESULT_FAILURE` (storing `error_detail`), in
-one transaction, then calls `notify_about_failed_export()`.
+Calls `mark_export_failed()`, which sets `export.status = FAILED` and bulk-updates all `ExportItem` rows to
+`RESULT_FAILURE` (storing `error_detail`) in one transaction, then calls `notify_about_failed_export()`.
 
 ### `record_failed_export(exporter_class, exporter_params, error_detail)`
 
@@ -168,10 +173,14 @@ Steps:
 
 ### `fail_stale_exports()`
 
-Fails (with `fail_export()`) every export processing longer than `OUTPUTS_STALE_EXPORT_TIMEOUT`. Their job died without
+Fails, and notifies about, every export processing longer than `OUTPUTS_STALE_EXPORT_TIMEOUT`. Their job died without
 failing them, killed by its timeout, a deploy or lack of memory, so they would stay `PROCESSING` for ever and their
 people would wait for an email that never comes. Pending exports are left alone: an export exported right away (e.g.
 a download) is saved pending and no job ever processes it.
+
+Each export is locked and checked again right before it is failed, so an export that finished meanwhile is left
+alone, and two overlapping runs do not notify about the same export twice. An error with one export is logged, and the
+run goes on with the others.
 
 The host application schedules it, e.g. every 15 minutes with `rq-scheduler`:
 

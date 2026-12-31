@@ -234,6 +234,30 @@ class TestExportItems:
         notify_failed.assert_called_once_with(export, 'SMTP down')
 
 
+    def test_export_items_when_finishing_fails_after_mail_keeps_export_finished(
+            self, export, test_model, exporter_class, mock_storage, mock_email_backend):
+        exporter, item = self._export_with_item(export, test_model, exporter_class)
+
+        def fail_on_finished(sender, instance, **kwargs):
+            if instance.status == Export.STATUS_FINISHED:
+                raise RuntimeError('handler failed')
+
+        post_save.connect(fail_on_finished, sender=Export)
+        try:
+            with patch.object(type(export), 'exporter', new_callable=lambda: property(lambda self: exporter)), \
+                    patch('outputs.usecases.mail_successful_export') as mail, \
+                    patch('outputs.usecases.notify_about_failed_export') as notify_failed:
+                with pytest.raises(RuntimeError):
+                    export_items(export, language='en', filename='test.xlsx')
+        finally:
+            post_save.disconnect(fail_on_finished, sender=Export)
+
+        export.refresh_from_db()
+        mail.assert_called_once()
+        notify_failed.assert_not_called()
+        # finished, so fail_stale_exports() does not announce the mailed export as failed later
+        assert export.status == Export.STATUS_FINISHED
+
 class TestNotifyAboutFailedExport:
 
     def test_notify_about_failed_export_without_creator_notifies_the_others(self, export, superuser):

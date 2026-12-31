@@ -81,8 +81,20 @@ class TestFailStaleExports:
 
     @pytest.fixture(autouse=True)
     def notify_failed(self):
-        with patch('outputs.usecases.notify_about_failed_export') as notify_failed:
+        with patch('outputs.cron.notify_about_failed_export') as notify_failed:
             yield notify_failed
+
+    @pytest.fixture
+    def stale_exports(self, export):
+        exports = [export]
+        for _ in range(2):
+            copy = Export.objects.get(pk=export.pk)
+            copy.pk = None
+            copy.save()
+            exports.append(copy)
+        Export.objects.filter(pk__in=[e.pk for e in exports]).update(
+            status=Export.STATUS_PROCESSING, modified=now() - datetime.timedelta(hours=3))
+        return exports
 
     @pytest.mark.parametrize('status, hours_ago, expected_status', [
         (Export.STATUS_PROCESSING, 3, Export.STATUS_FAILED),
@@ -101,3 +113,25 @@ class TestFailStaleExports:
         export.refresh_from_db()
         assert export.status == expected_status
         assert notify_failed.called == (expected_status == Export.STATUS_FAILED)
+
+    def test_fail_stale_exports_when_one_fails_still_fails_the_others(self, stale_exports, notify_failed):
+        notify_failed.side_effect = [ConnectionError('whistle down'), None, None]
+
+        fail_stale_exports()
+
+        assert [Export.objects.get(pk=e.pk).status for e in stale_exports] == [Export.STATUS_FAILED] * 3
+        assert notify_failed.call_count == 3
+
+    def test_fail_stale_exports_skips_an_export_finished_meanwhile(self, stale_exports, notify_failed):
+        finished = stale_exports[1]
+
+        def finish_another_export(export, error_detail):
+            Export.objects.filter(pk=finished.pk).update(status=Export.STATUS_FINISHED)
+
+        notify_failed.side_effect = finish_another_export
+
+        fail_stale_exports()
+
+        assert [Export.objects.get(pk=e.pk).status for e in stale_exports] == [
+            Export.STATUS_FAILED, Export.STATUS_FINISHED, Export.STATUS_FAILED]
+        assert [c.args[0].pk for c in notify_failed.call_args_list] == [stale_exports[0].pk, stale_exports[2].pk]
