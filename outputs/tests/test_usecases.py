@@ -91,6 +91,20 @@ class TestExportItems:
             # This is acceptable behavior - the export failed and transaction was rolled back
             assert export.status in [Export.STATUS_PENDING, Export.STATUS_PROCESSING]
 
+    def test_export_items_when_exporter_cannot_be_rebuilt_marks_export_failed(self, export, exporter_class):
+        """An exporter that cannot be rebuilt fails the export at once, it does not stay processing."""
+        def rebuild(self):
+            raise LookupError('Survey matching query does not exist.')
+
+        with patch.object(type(export), 'exporter', new_callable=lambda: property(rebuild)), \
+                patch('outputs.usecases.notify_about_failed_export') as notify:
+            with pytest.raises(LookupError):
+                export_items(export, language='en', filename='test.xlsx')
+
+        export.refresh_from_db()
+        assert export.status == Export.STATUS_FAILED
+        notify.assert_called_once_with(export, 'Survey matching query does not exist.')
+
     def test_export_items_status_updates(self, export, test_model, exporter_class, mock_storage, mock_email_backend):
         """Test status updates during export."""
         from outputs.models import ExportItem
