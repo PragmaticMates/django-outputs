@@ -50,10 +50,19 @@ Steps:
 
 1. `deserialize_exporter_params()` rebuilds the user, recipients and queryset;
    the exporter is instantiated with them.
-2. `exporter.save_export()` persists the `Export` and `ExportItem` records.
+2. `exporter.save_export()` persists the `Export` and `ExportItem` records,
+   in one transaction: an export is saved with all its items or not at all.
 3. `export.send_mail(language, filename)` queues `mail_export_by_id`.
 
-Errors are logged and re-raised, so RQ marks the job as failed.
+Errors are logged and re-raised, so RQ marks the job as failed. Before that the
+job makes sure the export shows as failed and its people learn about it,
+instead of waiting for an email that never comes:
+
+- when the exporter or `save_export()` failed, there is no export yet:
+  `record_failed_export()` saves a `FAILED` one from the exporter's class
+  attributes and params, and notifies about it;
+- when queueing `mail_export_by_id` failed, `fail_export()` fails the saved
+  export (unless it already failed, as when the task ran inline).
 
 ```python
 from django.utils import translation
@@ -80,11 +89,11 @@ An RQ task enqueued on the **`exports`** queue. Called by `Export.send_mail()` a
 Steps:
 
 1. Resolves the export class from `export_class_name` using `import_string`, then fetches the `Export` by `export_id`.
-2. Sets `export.status = PROCESSING` and saves.
-3. Activates the requested `language` for i18n.
-4. Delegates to `export_items()` in `usecases.py` to generate the file and send email.
+2. Delegates to `export_items()` in `usecases.py`, which marks the export `PROCESSING`, activates the requested `language`, generates the file and sends the email.
 
-Any exception is logged with full traceback and re-raised so RQ marks the job as failed.
+Any exception is logged with full traceback and re-raised so RQ marks the job as failed. When the export class
+can no longer be imported (e.g. a deploy renamed it while the job waited in the queue), the export is loaded as the
+base `Export` and failed with `fail_export()`.
 
 The task decorator is obtained via `pragmatic.utils.get_task_decorator("exports")`, which wraps the function as an RQ job bound to the `exports` queue.
 
@@ -98,21 +107,38 @@ Plain functions containing the core business logic, called by the jobs; nothing 
 
 Core processing function called inside the RQ worker.
 
-1. Sets `export.status = PROCESSING`.
+1. Sets `export.status = PROCESSING`, saving `modified` with it: it tells since when the export processes, for
+   `fail_stale_exports()`.
 2. Activates `language` for i18n.
 3. Instantiates the exporter from `export.exporter` and sets `exporter.items = export.object_list` so the exporter operates on the exact same rows that were snapshotted at export creation time.
-4. Runs `exporter.export()` inside a `transaction.atomic()` block:
-    - **On success**: sets `export.status = FINISHED`, bulk-updates all `ExportItem` rows to `RESULT_SUCCESS`, then calls `mail_successful_export()`.
-    - **On failure**: sets `export.status = FAILED`, bulk-updates all `ExportItem` rows to `RESULT_FAILURE` (storing the exception message as `detail`), then calls `notify_about_failed_export()` and re-raises.
+4. Runs `exporter.export()` and `mail_successful_export()`, outside a transaction, so that SMTP does not hold one open.
+   If either fails, calls `fail_export()` and re-raises.
+5. Calls `finish_export()`, which sets `export.status = FINISHED` and bulk-updates all `ExportItem` rows to
+   `RESULT_SUCCESS` in one transaction.
 
-The status update and `ExportItem` bulk-update share the same `transaction.atomic()` block, so a crash after the file is generated but before the DB commit leaves the export in a consistent `FAILED` state.
+`FINISHED` therefore means the recipients got the export: the export stays `PROCESSING` while the email is sent, and a failed email never saves `FINISHED`. Handlers of the status change (e.g. a `post_save` signal on `Export`) can rely on that.
+
+Once the email is sent, the export is never announced as failed. If `finish_export()` fails (e.g. a `post_save` handler
+raises), it logs the error, saves `FINISHED` without signals, so that `fail_stale_exports()` does not fail it later,
+and re-raises.
+
+### `fail_export(export, error_detail)`
+
+Calls `mark_export_failed()`, which sets `export.status = FAILED` and bulk-updates all `ExportItem` rows to
+`RESULT_FAILURE` (storing `error_detail`) in one transaction, then calls `notify_about_failed_export()`.
+
+### `record_failed_export(exporter_class, exporter_params, error_detail)`
+
+Saves a `FAILED` export for an exporter that failed before its export was saved, built from the class attributes of
+the exporter (its instance may be what failed) and the `user`, `recipients`, `external_emails`, `url` and
+`output_type` of its params, and calls `notify_about_failed_export()`.
 
 ### `notify_about_failed_export(export, error_detail)`
 
-Called when `export_items()` catches an exception.
+Called by `fail_export()` and `record_failed_export()`.
 
 - Logs the failure at `ERROR` level with full traceback.
-- If `django-whistle` is installed, sends an `EXPORT_FAILED` in-app notification to the creator, all recipients, and all active superusers.
+- If `django-whistle` is installed, sends an `EXPORT_FAILED` in-app notification to the creator (when the export has one), all recipients, and all active superusers.
 
 ### `mail_successful_export(export, filename=None, output_file=None)`
 
@@ -144,6 +170,28 @@ Steps:
 1. Resolves `scheduler_class_name` via `import_string` and fetches the `Scheduler` by `scheduler_id`. Passing the class name (rather than a hard-coded import path) allows the `Scheduler` model to be subclassed in the host application.
 2. Dispatches `execute_export` with the scheduler's exporter path, its serialized `exporter_params` and `scheduler.language`; the job saves a new `Export` record and queues the mail job.
 3. Appends the current UTC datetime to `scheduler.executions` and saves only that field.
+
+### `fail_stale_exports()`
+
+Fails, and notifies about, every export processing longer than `OUTPUTS_STALE_EXPORT_TIMEOUT`. Their job died without
+failing them, killed by its timeout, a deploy or lack of memory, so they would stay `PROCESSING` for ever and their
+people would wait for an email that never comes. Pending exports are left alone: an export exported right away (e.g.
+a download) is saved pending and no job ever processes it.
+
+Each export is locked and checked again right before it is failed, so an export that finished meanwhile is left
+alone, and two overlapping runs do not notify about the same export twice. An error with one export is logged, and the
+run goes on with the others.
+
+The host application schedules it, e.g. every 15 minutes with `rq-scheduler`:
+
+```python
+import django_rq
+
+django_rq.get_scheduler('cron').cron('*/15 * * * *', func='outputs.cron.fail_stale_exports', queue_name='cron')
+```
+
+Keep `OUTPUTS_STALE_EXPORT_TIMEOUT` above the job timeout of the `exports` queue, so that only dead jobs count as
+stale. On the first run it fails, and notifies about, every export left processing so far.
 
 ---
 

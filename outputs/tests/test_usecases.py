@@ -1,9 +1,13 @@
 """
 Tests for usecases module.
 """
+import datetime
+
 import pytest
+from django.utils import timezone
 from django.contrib.contenttypes.models import ContentType
 from django.core import mail
+from django.db.models.signals import post_save
 from unittest.mock import Mock, patch
 
 from outputs.models import Export
@@ -164,6 +168,111 @@ class TestExportItems:
         # Status should be updated even on failure
         export.refresh_from_db()
         assert export.status == Export.STATUS_FAILED
+
+
+    def _export_with_item(self, export, test_model, exporter_class):
+        from outputs.models import ExportItem
+        content_type = ContentType.objects.get_for_model(SampleModel)
+        item = ExportItem.objects.create(export=export, content_type=content_type, object_id=test_model.pk)
+
+        exporter = exporter_class(user=export.creator, recipients=export.recipients.all())
+        exporter.export = Mock()
+        exporter.get_filename = Mock(return_value='test.xlsx')
+        exporter.get_output = Mock(return_value=b'test content')
+        exporter.get_message_body = Mock(return_value='Test body')
+        return exporter, item
+
+    def test_export_items_sends_mail_while_processing_then_finishes(self, export, test_model, exporter_class,
+                                                                     mock_storage, mock_email_backend):
+        from outputs.models import ExportItem
+        exporter, item = self._export_with_item(export, test_model, exporter_class)
+        long_ago = timezone.now() - datetime.timedelta(days=1)
+        Export.objects.filter(pk=export.pk).update(modified=long_ago)
+        statuses_when_mailing = []
+
+        def mail(export, *args, **kwargs):
+            processing = Export.objects.get(pk=export.pk)
+            statuses_when_mailing.append(processing.status)
+            # modified tells since when the export processes, for fail_stale_exports()
+            assert processing.modified > long_ago
+
+        with patch.object(type(export), 'exporter', new_callable=lambda: property(lambda self: exporter)), \
+                patch('outputs.usecases.mail_successful_export', side_effect=mail):
+            export_items(export, language='en', filename='test.xlsx')
+
+        export.refresh_from_db()
+        item.refresh_from_db()
+        assert statuses_when_mailing == [Export.STATUS_PROCESSING]
+        assert export.status == Export.STATUS_FINISHED
+        assert item.result == ExportItem.RESULT_SUCCESS
+
+    def test_export_items_when_mail_fails_marks_export_failed(self, export, test_model, exporter_class,
+                                                              mock_storage, mock_email_backend):
+        from outputs.models import ExportItem
+        exporter, item = self._export_with_item(export, test_model, exporter_class)
+        saved_statuses = []
+
+        def record_status(sender, instance, **kwargs):
+            saved_statuses.append(instance.status)
+
+        post_save.connect(record_status, sender=Export)
+        try:
+            with patch.object(type(export), 'exporter', new_callable=lambda: property(lambda self: exporter)), \
+                    patch('outputs.usecases.mail_successful_export', side_effect=ConnectionError('SMTP down')), \
+                    patch('outputs.usecases.notify_about_failed_export') as notify_failed:
+                with pytest.raises(ConnectionError):
+                    export_items(export, language='en', filename='test.xlsx')
+        finally:
+            post_save.disconnect(record_status, sender=Export)
+
+        export.refresh_from_db()
+        item.refresh_from_db()
+        assert saved_statuses == [Export.STATUS_PROCESSING, Export.STATUS_FAILED]
+        assert export.status == Export.STATUS_FAILED
+        assert item.result == ExportItem.RESULT_FAILURE
+        assert item.detail == 'SMTP down'
+        notify_failed.assert_called_once_with(export, 'SMTP down')
+
+
+    def test_export_items_when_finishing_fails_after_mail_keeps_export_finished(
+            self, export, test_model, exporter_class, mock_storage, mock_email_backend):
+        exporter, item = self._export_with_item(export, test_model, exporter_class)
+
+        def fail_on_finished(sender, instance, **kwargs):
+            if instance.status == Export.STATUS_FINISHED:
+                raise RuntimeError('handler failed')
+
+        post_save.connect(fail_on_finished, sender=Export)
+        try:
+            with patch.object(type(export), 'exporter', new_callable=lambda: property(lambda self: exporter)), \
+                    patch('outputs.usecases.mail_successful_export') as mail, \
+                    patch('outputs.usecases.notify_about_failed_export') as notify_failed:
+                with pytest.raises(RuntimeError):
+                    export_items(export, language='en', filename='test.xlsx')
+        finally:
+            post_save.disconnect(fail_on_finished, sender=Export)
+
+        export.refresh_from_db()
+        mail.assert_called_once()
+        notify_failed.assert_not_called()
+        # finished, so fail_stale_exports() does not announce the mailed export as failed later
+        assert export.status == Export.STATUS_FINISHED
+
+class TestNotifyAboutFailedExport:
+
+    def test_notify_about_failed_export_without_creator_notifies_the_others(self, export, superuser):
+        from outputs.usecases import notify_about_failed_export
+        export.creator = None
+        users = Mock()
+        users.objects.active.return_value.filter.return_value.distinct.return_value = [superuser]
+
+        with patch('outputs.usecases.settings', INSTALLED_APPS=['whistle']), \
+                patch('outputs.usecases.get_user_model', return_value=users), \
+                patch('whistle.helpers.notify', create=True) as notify:
+            notify_about_failed_export(export, 'boom')
+
+        notify.assert_called_once()
+        assert notify.call_args.kwargs['recipient'] == superuser
 
 
 class TestMailExport:
