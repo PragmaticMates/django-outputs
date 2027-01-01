@@ -1,6 +1,8 @@
 """
 Tests for views.
 """
+import pytest
+from django.core.files.base import ContentFile
 from django.urls import reverse
 
 from outputs.models import Export, Scheduler
@@ -203,4 +205,57 @@ class TestSchedulerDeleteView:
         url = reverse('outputs:scheduler_delete', args=[scheduler.pk])
         response = client.get(url)
         assert response.status_code in [302, 403]
+
+
+class TestExportDownloadView:
+    """The saved file goes only to the people the export belongs to."""
+
+    @pytest.fixture
+    def saved_export(self, mock_storage, export):
+        # mock_storage first: the export caches its file, with the storage, when it is saved
+        export.file.save('test.xlsx', ContentFile(b'test content'))
+        return export
+
+    def get(self, client, export, user=None):
+        if user:
+            client.force_login(user)
+        return client.get(reverse('outputs:export_download', args=(export.pk,)))
+
+    def test_the_creator_downloads_the_file(self, client, saved_export):
+        response = self.get(client, saved_export, saved_export.creator)
+
+        assert response.status_code == 200
+        assert b''.join(response.streaming_content) == b'test content'
+        assert 'attachment; filename="test.xlsx"' in response['Content-Disposition']
+
+    def test_a_recipient_downloads_the_file(self, client, saved_export, other_user):
+        saved_export.recipients.add(other_user)
+
+        assert self.get(client, saved_export, other_user).status_code == 200
+
+    def test_a_superuser_downloads_the_file(self, client, saved_export, superuser):
+        assert self.get(client, saved_export, superuser).status_code == 200
+
+    def test_somebody_else_gets_not_found(self, client, saved_export, other_user):
+        assert self.get(client, saved_export, other_user).status_code == 404
+
+    def test_an_inactive_creator_gets_not_found(self, client, saved_export):
+        saved_export.creator.is_active = False
+        saved_export.creator.save()
+
+        assert self.get(client, saved_export, saved_export.creator).status_code in (302, 404)
+
+    def test_an_anonymous_visitor_is_sent_to_log_in(self, client, saved_export):
+        response = self.get(client, saved_export)
+
+        assert response.status_code == 302
+        assert 'next=' in response['Location']
+
+    def test_an_export_without_a_file_is_not_found(self, client, export):
+        assert self.get(client, export, export.creator).status_code == 404
+
+    def test_a_missing_file_is_not_found(self, client, saved_export, mock_storage):
+        mock_storage.delete(saved_export.file.name)
+
+        assert self.get(client, saved_export, saved_export.creator).status_code == 404
 

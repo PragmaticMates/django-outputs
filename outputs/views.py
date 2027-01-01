@@ -1,6 +1,11 @@
+import os
+
 from django.contrib import messages
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.urls import reverse_lazy
+from django.views import View
 from django.views.generic import ListView, CreateView, UpdateView, DetailView, DeleteView
 try:
     # older Django
@@ -39,6 +44,27 @@ class ExportListView(LoginPermissionRequiredMixin, DisplayListViewMixin, Sorting
         context_data = super().get_context_data(**kwargs)
         context_data.update({'filter': self.filter})
         return context_data
+
+
+
+class ExportDownloadView(LoginRequiredMixin, View):
+    """
+    Hands out the saved file of an export to the people it belongs to. Everybody else gets
+    a 404, so that the view does not tell which exports exist.
+    """
+
+    def get(self, request, pk, *args, **kwargs):
+        export = get_object_or_404(Export, pk=pk)
+
+        if not export.file or not export.can_download(request.user):
+            raise Http404
+
+        try:
+            file = export.file.open('rb')
+        except FileNotFoundError:
+            raise Http404
+
+        return FileResponse(file, as_attachment=True, filename=os.path.basename(export.file.name))
 
 
 class SchedulerListView(LoginPermissionRequiredMixin, DisplayListViewMixin, SortingListViewMixin, ListView):

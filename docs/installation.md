@@ -61,7 +61,8 @@ All settings are optional and are read from your Django project settings:
 | `OUTPUTS_MIGRATION_DEPENDENCIES` | `[]` | Extra migration dependencies to add |
 | `OUTPUTS_RELATED_MODELS` | `[]` | Related models |
 | `OUTPUTS_NUMBER_OF_THREADS` | `4` | Worker threads for parallel XLSX page writing |
-| `OUTPUTS_SAVE_AS_FILE` | `False` | Save export file to Django's default storage instead of attaching it to email |
+| `OUTPUTS_SAVE_AS_FILE` | `False` | Keep the export file in `Export.file` and mail users a link to `outputs:export_download` instead of attaching it |
+| `OUTPUTS_STORAGE` | `'default'` | Alias in `STORAGES` that keeps the saved files. Point it at a storage the web server does not serve: the files hold the exported data, and only `outputs:export_download` should hand them out |
 | `OUTPUTS_STALE_EXPORT_TIMEOUT` | `timedelta(hours=2)` | How long an export may process before `outputs.cron.fail_stale_exports()` fails it; keep it above the job timeout of the `exports` queue |
 
 ## Optional integrations
