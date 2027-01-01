@@ -4,6 +4,7 @@ Tests for usecases module.
 import datetime
 
 import pytest
+from django.core.files.base import ContentFile
 from django.utils import timezone
 from django.contrib.contenttypes.models import ContentType
 from django.core import mail
@@ -343,7 +344,7 @@ class TestMailExport:
         assert [message.to for message in mail.outbox] == expected
         assert all(message.attachments for message in mail.outbox)
 
-    def test_mail_export_save_as_file(self, export, exporter_class, mock_storage, mock_email_backend, settings):
+    def test_mail_export_save_as_file(self, mock_storage, export, exporter_class, mock_email_backend, settings):
         """Test saving as file."""
         export.send_separately = False
         
@@ -356,8 +357,10 @@ class TestMailExport:
         with patch('outputs.usecases.outputs_settings.SAVE_AS_FILE', True):
             with patch.object(type(export), 'exporter', new_callable=lambda: property(lambda self: exporter)):
                 mail_successful_export(export, filename='test.xlsx')
-        
-        assert mock_storage.save.called
+
+        export.refresh_from_db()
+        assert export.file.name == f'exports/{export.pk}/test.xlsx'
+        assert mock_storage.open(export.file.name).read() == b'test content'
 
     def test_mail_export_without_save_as_file(self, export, exporter_class, mock_storage, mock_email_backend, settings):
         """Test without saving file."""
@@ -468,4 +471,54 @@ class TestGetMessage:
         
         assert message.alternatives
         assert message.alternatives[0][0] == '<html>Test body</html>'
+
+
+class TestMailSavedExport:
+    """With OUTPUTS_SAVE_AS_FILE the file stays with the export and users get a link instead of it."""
+
+    @pytest.fixture(autouse=True)
+    def save_as_file(self, mock_storage, mock_email_backend):
+        with patch('outputs.usecases.outputs_settings.SAVE_AS_FILE', True):
+            yield
+
+    def mail(self, export, exporter_class):
+        exporter = exporter_class(user=export.creator, recipients=export.recipients.all())
+        exporter.get_output = Mock(return_value=b'test content')
+        exporter.get_message_body = Mock(return_value='Test body')
+        export.total = 1
+
+        with patch.object(type(export), 'exporter', new_callable=lambda: property(lambda self: exporter)):
+            mail_successful_export(export, filename='test.xlsx')
+
+        return exporter
+
+    def test_a_user_gets_the_download_link_and_no_attachment(self, export, exporter_class):
+        export.recipients.add(export.creator)
+
+        exporter = self.mail(export, exporter_class)
+
+        assert len(mail.outbox) == 1
+        assert mail.outbox[0].attachments == []
+        exporter.get_message_body.assert_called_once_with(1, export.get_download_url())
+
+    @pytest.mark.parametrize('send_separately', [False, True])
+    def test_an_external_email_gets_the_file_attached(self, export, exporter_class, send_separately):
+        export.send_separately = send_separately
+        export.recipients.add(export.creator)
+        export.external_emails = ['external@example.com']
+
+        self.mail(export, exporter_class)
+
+        attached = {tuple(message.to): bool(message.attachments) for message in mail.outbox}
+        assert attached == {(export.creator.email,): False, ('external@example.com',): True}
+
+
+class TestExportFile:
+    def test_deleting_the_export_deletes_its_file(self, mock_storage, export):
+        export.file.save('test.xlsx', ContentFile(b'test content'))
+        name = export.file.name
+
+        export.delete()
+
+        assert not mock_storage.exists(name)
 

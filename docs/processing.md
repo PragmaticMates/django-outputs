@@ -144,9 +144,9 @@ Called by `fail_export()` and `record_failed_export()`.
 
 Sends the completed export file to recipients.
 
-- If `OUTPUTS_SAVE_AS_FILE = True`: saves the file to `exports/<filename>` via Django's `default_storage`, then passes the resulting URL to `get_message()` instead of attaching the file directly.
+- If `OUTPUTS_SAVE_AS_FILE = True`: saves the file to `Export.file` (`exports/<export id>/<filename>` in the `OUTPUTS_STORAGE` storage) and passes the URL of `outputs:export_download` to `get_message()` instead of attaching the file. That view asks the visitor to log in and hands the file only to the creator, the recipients with an account and superusers; anybody else gets a 404. External e-mails have no account to log in with, so they still get the file attached, in a message of their own. Deleting the export deletes its file.
 - If `export.send_separately = True`: sends one email per recipient address.
-- Otherwise: sends a single email to all recipients at once.
+- Otherwise: sends a single email to all recipients at once (with a saved file: one to the users, one to the external e-mails).
 - The file is **not attached** when `total == 0` (empty export) or when a `file_url` is available (storage mode).
 
 ### `get_message(exporter, count, recipient_list, subject, output_file=None, filename=None, file_url=None)`

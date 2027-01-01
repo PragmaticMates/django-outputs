@@ -10,6 +10,8 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.fields import ArrayField
 from django.core.validators import EMPTY_VALUES
 from django.db import models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.http import QueryDict
 from django.template import Context, Template
 from django.urls import reverse, NoReverseMatch, resolve, Resolver404
@@ -188,6 +190,18 @@ class AbstractExport(models.Model):
         return field_labels
 
 
+def get_export_storage():
+    """The storage OUTPUTS_STORAGE names, looked up when used so that the migration does not depend on it."""
+    from django.core.files.storage import storages
+
+    return storages[outputs_settings.STORAGE]
+
+
+def export_file_path(instance, filename):
+    # one folder per export: the file can be told apart from the others without a guessable name
+    return f'exports/{instance.pk}/{filename}'
+
+
 class Export(AbstractExport):
     STATUS_PENDING = 'PENDING'
     STATUS_PROCESSING = 'PROCESSING'
@@ -212,6 +226,8 @@ class Export(AbstractExport):
     total = models.PositiveIntegerField(_('total items'), default=0)
     emails = ArrayField(verbose_name=_('emails'), base_field=models.EmailField(), default=list)
     url = models.URLField(_('export url'), max_length=1024, blank=True)
+    file = models.FileField(_('file'), storage=get_export_storage, upload_to=export_file_path, max_length=1024,
+                            blank=True)
     objects = ExportQuerySet.as_manager()
 
     if 'auditlog' in settings.INSTALLED_APPS:
@@ -222,6 +238,16 @@ class Export(AbstractExport):
         verbose_name_plural = _('exports')
         ordering = ('created',)
         default_permissions = getattr(settings, 'DEFAULT_PERMISSIONS', ('add', 'change', 'delete', 'view'))
+
+    def can_download(self, user):
+        """The creator, the recipients with an account and superusers may download the saved file."""
+        if not user.is_authenticated or not user.is_active:
+            return False
+
+        return user.is_superuser or self.creator_id == user.pk or self.recipients.filter(pk=user.pk).exists()
+
+    def get_download_url(self):
+        return reverse('outputs:export_download', args=(self.pk,))
 
     def __str__(self):
         model = self.content_type.model_class()
@@ -616,5 +642,13 @@ if 'auditlog' in settings.INSTALLED_APPS:
     from auditlog.registry import auditlog
     auditlog.register(Export, exclude_fields=['modified', 'creator'])
     auditlog.register(Scheduler, exclude_fields=['modified', 'creator', 'executions', 'job_id'])
+
+
+@receiver(post_delete, sender=Export)
+def delete_export_file(sender, instance, **kwargs):
+    # the file must not outlive the export that says who may read it
+    if instance.file:
+        instance.file.delete(save=False)
+
 
 from .signals import *

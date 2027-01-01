@@ -4,7 +4,6 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.files.base import ContentFile
-from django.core.files.storage import default_storage
 from django.core.mail import EmailMultiAlternatives
 from django.db.models import Q
 from django.utils import translation
@@ -186,30 +185,44 @@ def notify_about_failed_export(export, error_detail):
 
 
 def mail_successful_export(export, filename=None, output_file=None):
+    from outputs.models import Export
+
     exporter = export.exporter
-
-    if outputs_settings.SAVE_AS_FILE:
-        # Save the export using Django's default storage
-        output_filename = filename
-        file_path = f'exports/{output_filename}'
-
-        # Save the file using default storage
-        file_content = ContentFile(output_file or exporter.get_output())
-        saved_path = default_storage.save(file_path, file_content)
-        logger.info(f"Export file saved: export_id={export.id}, saved_path={saved_path}")
-
-        # Get the full URL if the storage backend supports it
-        try:
-            file_url = default_storage.url(saved_path)
-        except NotImplementedError:
-            file_url = saved_path
-    else:
-        file_url = None
-
     verbose_name = export.content_type.model_class()._meta.verbose_name_plural
+    subject = '{}: {}'.format(_('Export'), verbose_name)
 
     # get total number of exported items
     num_items = export.total
+
+    if outputs_settings.SAVE_AS_FILE:
+        output_file = output_file or exporter.get_output()
+
+        # the file is kept with the export, in OUTPUTS_STORAGE, and handed out by outputs:export_download
+        # to the people the export belongs to: the mail carries only a link that asks them to log in
+        export.file.save(filename, ContentFile(output_file), save=False)
+        Export.objects.filter(pk=export.pk).update(file=export.file.name)
+        logger.info(f"Export file saved: export_id={export.id}, saved_path={export.file.name}")
+        file_url = export.get_download_url()
+    else:
+        file_url = None
+
+    # an external e-mail has no account to log in with, so it keeps getting the file attached
+    user_emails = set(export.recipients.values_list('email', flat=True))
+
+    def link_for(recipient):
+        return file_url if recipient in user_emails else None
+
+    def send(recipient_list, url):
+        message = get_message(
+            exporter,
+            count=num_items,
+            recipient_list=recipient_list,
+            subject=subject,
+            output_file=output_file,
+            filename=filename,
+            file_url=url
+        )
+        message.send(fail_silently=False)
 
     if export.send_separately:
         logger.info(
@@ -217,35 +230,23 @@ def mail_successful_export(export, filename=None, output_file=None):
             f"recipients_count={len(export.recipients_emails)}"
         )
         for recipient in export.recipients_emails:
-            message = get_message(
-                exporter,
-                count=num_items,
-                recipient_list=[recipient],
-                subject='{}: {}'.format(_('Export'), verbose_name),
-                output_file=output_file,
-                filename=filename,
-                file_url=file_url
-            )
-
-            # send
-            message.send(fail_silently=False)
+            send([recipient], link_for(recipient))
 
     else:
         logger.info(
             f"Sending export email to all recipients: export_id={export.id}, "
             f"recipients_count={len(export.recipients_emails)}"
         )
-        message = get_message(
-            exporter,
-            count=num_items,
-            recipient_list=export.recipients_emails,
-            subject='{}: {}'.format(_('Export'), verbose_name),
-            output_file=output_file,
-            filename=filename,
-            file_url=file_url
-        )
-        # send
-        message.send(fail_silently=False)
+        if file_url is None:
+            send(export.recipients_emails, None)
+        else:
+            # one message for those who download the file, one for those who get it attached
+            with_link = [recipient for recipient in export.recipients_emails if link_for(recipient)]
+            with_attachment = [recipient for recipient in export.recipients_emails if not link_for(recipient)]
+
+            for recipient_list, url in ((with_link, file_url), (with_attachment, None)):
+                if recipient_list:
+                    send(recipient_list, url)
 
     logger.info(f"Export completed: export_id={export.id}, recipients={len(export.recipients_emails)}")
 

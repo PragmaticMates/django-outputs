@@ -240,14 +240,15 @@ def exporter_class():
 
 
 @pytest.fixture
-def mock_storage(monkeypatch):
-    """Mock storage backend."""
-    mock_storage_backend = Mock()
-    mock_storage_backend.save.return_value = 'exports/test_export.xlsx'
-    mock_storage_backend.url.return_value = '/media/exports/test_export.xlsx'
-    
-    monkeypatch.setattr('outputs.usecases.default_storage', mock_storage_backend)
-    return mock_storage_backend
+def mock_storage(monkeypatch, tmp_path):
+    """Saved exports go to a temporary folder instead of OUTPUTS_STORAGE."""
+    from django.core.files.storage import FileSystemStorage
+    from outputs.models import Export
+
+    storage = FileSystemStorage(location=str(tmp_path))
+    # the field resolves its callable storage once, when the model is loaded
+    monkeypatch.setattr(Export._meta.get_field('file'), 'storage', storage)
+    return storage
 
 
 @pytest.fixture
